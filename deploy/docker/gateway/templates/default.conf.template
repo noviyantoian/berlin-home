@@ -1,0 +1,67 @@
+# Gateway nginx berlin-home di Dokploy — meniru vhost VPS lama
+# (sites-available/berlinhomespa.com + berlin.folkastudio.com) beserta header
+# global conf.d/security-headers.conf dan rate limit zone=web.
+# - TLS diterminasi Traefik; container ini HTTP :80 saja.
+# - berlinhomespa.com DNS-only: IP pengunjung = X-Real-IP dari Traefik.
+#   Pengecualian sementara: penerus di VPS lama (192.206.117.35) mengirim IP
+#   asli lewat X-Vps-Lama-Client. CF-Connecting-IP tidak dipercaya.
+# - www TIDAK di-redirect ke apex (sama dengan VPS lama).
+
+map $http_x_real_ip $client_ip {
+    "192.206.117.35" $http_x_vps_lama_client;
+    ""               $remote_addr;
+    default          $http_x_real_ip;
+}
+
+map $http_x_forwarded_proto $fwd_proto {
+    ""      $scheme;
+    default $http_x_forwarded_proto;
+}
+
+limit_req_zone $client_ip zone=web:10m rate=50r/s;
+limit_req_status 429;
+
+upstream berlin_web {
+    server ${WEB_UPSTREAM};
+    keepalive 16;
+}
+
+server_tokens off;
+
+server {
+    listen 80 default_server;
+    server_name _;
+    location = /__health { access_log off; default_type text/plain; return 200 "ok\n"; }
+    location / { return 404; }
+}
+
+server {
+    listen 80;
+    server_name berlin.folkastudio.com;
+    return 301 https://berlinhomespa.com$request_uri;
+}
+
+server {
+    listen 80;
+    server_name berlinhomespa.com www.berlinhomespa.com;
+
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload" always;
+
+    gzip on;
+    client_max_body_size 10M;
+
+    location / {
+        limit_req zone=web burst=100 nodelay;
+        proxy_pass         http://berlin_web;
+        proxy_http_version 1.1;
+        proxy_set_header   Connection        "";
+        proxy_set_header   Host              $host;
+        proxy_set_header   X-Real-IP         $client_ip;
+        proxy_set_header   X-Forwarded-For   $client_ip;
+        proxy_set_header   X-Forwarded-Proto $fwd_proto;
+    }
+}
